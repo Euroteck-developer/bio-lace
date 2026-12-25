@@ -3,3 +3,13 @@ claude/
 node_modules/
 .DS_Store
 Thumbs.db
+dist/
+.agents/
+skills-lock.json
+
+# versioned project skills (the rest of .claude/ stays local)
+!.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/biolace-*/
