@@ -62,7 +62,12 @@ let lastFade = -1, last = performance.now();
 function tick() {
   const now = performance.now(), rawDt = Math.min(0.5, (now - last) / 1000); last = now;
   const k = reduce ? 1 : 1 - Math.exp(-rawDt * 6);
-  for (const key in prog) sm[key] = lerp(sm[key], prog[key], k);
+  for (const key in prog) {
+    sm[key] = lerp(sm[key], prog[key], k);
+    // an exponential ease never reaches its target: snap when close, or values like 1e-7 keep
+    // the camera parked on a stage key after scrolling back to the top
+    if (Math.abs(prog[key] - sm[key]) < 1e-4) sm[key] = prog[key];
+  }
 
   const clean = clamp01((sm.h - 0.66) / 0.3);
   const bg = MURKY.map((v, i) => Math.round(lerp(v, CLEAR[i], clean)));

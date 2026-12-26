@@ -10,7 +10,7 @@ import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
-import { CHANNEL, ROWS_Z, STAGES, REVEAL_FROM, stageCentre, shared, clamp01, lerp, easeInOut } from './shared.js';
+import { CHANNEL, MODULES_Z, STAGES, REVEAL_FROM, stageCentre, shared, clamp01, lerp, easeInOut } from './shared.js';
 import { createWater } from './water.js';
 import { createChannel } from './channel.js';
 import { createModules } from './biolace.js';
@@ -20,8 +20,11 @@ import { createLife } from './life.js';
 import { createFence } from './fence.js';
 
 const BASE = import.meta.env.BASE_URL;
-const FOCUS_ROW = ROWS_Z[2];                      // the row nearest the camera – the one the stages study
-const FOCUS_POINT = new THREE.Vector3(-0.6, -0.1, FOCUS_ROW);   // the studied rope, at the waterline
+// the strand the stages study: front (downstream) row of the last module, just left of centre –
+// snapped to the real strand grid once the modules exist
+const FOCUS_POINT = new THREE.Vector3();           // where the lens / depth of field look – follows the camera path
+/** module studied at each camera key (index into MODULES_Z); -1 = none (wide shots) */
+const KEY_MODULE = [0, 0, 0, 1, 2, 3, 3];   // approach studies module 1 (upstream, past the pipe)
 
 /* Camera keys along one continuous path: [position, look-at, [frame shift x, frame shift y]].
    The frame shift (camera view offset, as a fraction of the viewport) puts the
@@ -30,22 +33,22 @@ const FOCUS_POINT = new THREE.Vector3(-0.6, -0.1, FOCUS_ROW);   // the studied r
 const KEYS = ['landscape', 'straight', 'approach', 'stage1', 'stage2', 'stage3', 'reveal'];
 const SHOTS = {
   desktop: {
-    landscape: [[11, 11.5, 25],      [-4.5, 0.2, -3],     [0.13, 0]],   // the diagonal aerial the client likes
-    straight:  [[0, 1.2, 9.5],       [0, 0.15, -16],      [-0.15, 0]],  // swung round: looking straight down the nala
-    approach:  [[-0.1, 0.8, 1.4],    [-0.5, 0.15, -3.0],  [0.05, 0]],   // gliding in to the installed media
-    stage1:    [[0.3, 0.62, -1.5],   [-0.6, -0.12, -3.0], [0.2, 0]],    // card left → rope right
-    stage2:    [[-1.55, 0.55, -1.85], [-0.6, -0.1, -3.0], [-0.2, 0]],   // card right → rope left
-    stage3:    [[0.45, 0.78, -1.15], [-0.6, -0.28, -3.3], [0.2, 0]],    // card left → rope right, clear water below
-    reveal:    [[7.5, 6.2, 17.5],    [-3.2, -0.2, 1.5],   [-0.1, 0]],   // the clean nala, fish and park
+    landscape: [[11, 11.5, 25],      [-4.5, 0.2, -3],      [0.13, 0]],   // the diagonal aerial the client likes
+    straight:  [[0, 0.95, 6.5],      [0, 0.0, -30],        [-0.15, 0]],  // swung round: straight down the nala, modules opposite the lamps
+    approach:  [[0.3, 0.55, -25.4],  [-0.35, -0.3, -27.6], [0.05, 0]],   // fly up the nala over the pipe to module 1
+    stage1:    [[0.25, 0.4, -17.5],  [-0.35, -0.3, -18.6], [0.2, 0]],    // card left → module 2 right: microbes on white strands
+    stage2:    [[-0.85, 0.38, -8.5], [-0.35, -0.3, -9.6],  [-0.2, 0]],   // card right → module 3 left: stained strands, lighter water
+    stage3:    [[0.35, 0.55, 0.75],  [-0.35, -0.4, -0.5],  [0.2, 0]],    // card left → module 4 right: clear water
+    reveal:    [[6, 5.5, 15],        [-2.5, -0.2, 0],      [-0.1, 0]],   // the clean nala, fish and park
   },
   mobile: {
-    landscape: [[6, 14, 26],         [-3.5, 0, -2],       [0, 0.14]],
-    straight:  [[0, 1.9, 11],        [0, 0.1, -14],       [0, 0.18]],
-    approach:  [[-0.1, 1.0, 1.8],    [-0.5, 0.1, -3.0],   [0, 0.22]],
-    stage1:    [[0.2, 0.85, -1.15],  [-0.6, -0.25, -3.0], [0, 0.17]],
-    stage2:    [[-1.3, 0.8, -1.45],  [-0.6, -0.25, -3.0], [0, 0.17]],
-    stage3:    [[0.3, 1.0, -0.9],    [-0.6, -0.4, -3.3],  [0, 0.17]],
-    reveal:    [[4, 8.5, 19],        [-4, -0.4, 2.5],     [0, 0.2]],
+    landscape: [[6, 14, 26],         [-3.5, 0, -2],        [0, 0.14]],
+    straight:  [[0, 1.3, 8],         [0, 0, -26],          [0, 0.18]],
+    approach:  [[0.2, 0.75, -25.3],  [-0.35, -0.4, -27.6], [0, 0.2]],
+    stage1:    [[0.2, 0.62, -17.3],  [-0.35, -0.4, -18.6], [0, 0.17]],
+    stage2:    [[-0.8, 0.58, -8.3],  [-0.35, -0.4, -9.6],  [0, 0.17]],
+    stage3:    [[0.3, 0.75, 0.95],   [-0.35, -0.5, -0.5],  [0, 0.17]],
+    reveal:    [[3.5, 7.5, 17],      [-3.5, -0.4, 2.5],    [0, 0.2]],
   },
 };
 
@@ -170,11 +173,15 @@ export async function createScene(canvas, { reduce, onProgress }) {
   const modules = createModules({ mobile });
   modules.group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   scene.add(modules.group);
-  scene.add(createDebris({ count: mobile ? 140 : 300 }));
-  const xs = modules.rows[0].userData.xs;
-  const sludge = createSludge({ count: mobile ? 1400 : 3200, ropeXs: xs });
+  const debris = createDebris({ count: mobile ? 140 : 300 });
+  scene.add(debris);
+  const grid = modules.strandGrid;
+  const focusX = grid.x0 + Math.round((-0.35 - grid.x0) / grid.pitchX) * grid.pitchX;
+  const MODULE_FOCUS = grid.modulesZ.map((zc) => new THREE.Vector3(focusX, -0.3, zc + grid.z0 + (grid.nz - 1) * grid.pitchZ));
+  FOCUS_POINT.copy(MODULE_FOCUS[1]);
+  const sludge = createSludge({ count: mobile ? 1400 : 3200, grid });
   scene.add(sludge.points);
-  const microbes = createMicrobes({ count: mobile ? 900 : 2200, ropeXs: xs, rows: [FOCUS_ROW, ROWS_Z[1]], ropeTop: CHANNEL.waterY + 0.49 });
+  const microbes = createMicrobes({ count: mobile ? 900 : 2200, grid, moduleIndex: 1 });   // stage 1 studies module 2
   scene.add(microbes.points);
 
   const greenery = createGreenery({ grassDiff, grassNor, wallDiff, models: statics, aniso, mobile });
@@ -225,8 +232,8 @@ export async function createScene(canvas, { reduce, onProgress }) {
   function pathProgress(p) {
     const c = [0, 1, 2].map(stageCentre);
     let g = p.s;                                                     // landscape → straight
-    if (p.t > 0) g = 1 + p.t;                                        // straight → approach
-    if (p.h > 0) {
+    if (p.t > 0.001) g = 1 + p.t;                                    // straight → approach
+    if (p.h > 0.001) {
       if (p.h < c[0]) g = 2 + p.h / c[0];                            // approach → stage 1
       else if (p.h < c[1]) g = 3 + (p.h - c[0]) / (c[1] - c[0]);     // stage 1 → 2
       else if (p.h < c[2]) g = 4 + (p.h - c[1]) / (c[2] - c[1]);     // stage 2 → 3
@@ -272,10 +279,9 @@ export async function createScene(canvas, { reduce, onProgress }) {
     const reveal = easeInOut(clamp01((p.h - REVEAL_FROM) / (1 - REVEAL_FROM)));
     return {
       attach:  clamp01(p.h / STAGES[0].to),
-      sludge:  seg(1),
+      sludge:  easeInOut(clamp01(seg(1) * 1.6)),   // stains are clearly visible by the middle of stage 2
       capture: seg(1),
-      clean:   clamp01(seg(2) * 3),
-      front:   easeInOut(clamp01((p.h - STAGES[2].from) / (1 - STAGES[2].from))) * 28,
+      clean:   easeInOut(clamp01((p.h - STAGES[1].from) / (STAGES[2].from + 0.08 - STAGES[1].from))),
       life:    clamp01((seg(2) - 0.5) * 2 + reveal),
       reveal,
       focus:   easeInOut(p.t) * (1 - reveal),
@@ -295,11 +301,10 @@ export async function createScene(canvas, { reduce, onProgress }) {
     const time = reduce ? 4 : timer.getElapsed();
     const st = story(p);
 
-    modules.update({ y: CHANNEL.waterY + 0.55, install: 1, sludgeAmt: st.sludge, time, still: reduce });
+    modules.update({ sludgeAmt: 1, focusZ: FOCUS_POINT.z });   // colours on from the first view; strand shadows follow the studied module
     shared.uTime.value = time;
     shared.uInstalled.value = 1;                     // Bio-Lace is already in the nala
-    shared.uClean.value = st.clean;
-    shared.uFront.value = st.front;
+    shared.uClean.value = 1;                         // each module's water colour is on from the first view
     shared.uLens.value = st.focus;                   // stages: clear window into the water around the rope
     shared.uLensPos.value.copy(FOCUS_POINT);
     sludge.capture.value = st.capture;
@@ -308,7 +313,16 @@ export async function createScene(canvas, { reduce, onProgress }) {
     greenery.update(time);
     life.update(time, reduce ? 0 : dt, { life: st.life });
 
-    cameraAt(pathProgress(p));
+    const g = pathProgress(p);
+    debug.g = g;
+    cameraAt(g);
+    // the trash pile sits at the boom upstream; once the camera has moved downstream to modules 3–4 it is
+    // far behind/out of view, and skipping it measurably speeds up the close-ups (≈10 → 20 fps on the UHD 620)
+    debris.visible = !(g > 3.6 && g < 5.02);
+    {
+      const i = Math.min(KEY_MODULE.length - 2, Math.floor(g)), u = easeInOut(clamp01(g - i));
+      FOCUS_POINT.copy(MODULE_FOCUS[KEY_MODULE[i]]).lerp(MODULE_FOCUS[KEY_MODULE[i + 1]], u);
+    }
     const k = 1 - Math.exp(-dt * 3);
     pointer.sx = lerp(pointer.sx, pointer.x, k); pointer.sy = lerp(pointer.sy, pointer.y, k);
     const dist = pos.distanceTo(tgt);
@@ -340,6 +354,7 @@ export async function createScene(canvas, { reduce, onProgress }) {
       bokeh.uniforms.aperture.value = 0.0045 * st.focus;
     }
 
+    renderer.info.autoReset = false; renderer.info.reset();          // count the whole frame (scene + shadow + post passes)
     composer.render(dt);
     if (window.__biolace) { debug.calls = renderer.info.render.calls; debug.tris = renderer.info.render.triangles; }
 

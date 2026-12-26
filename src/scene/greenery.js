@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CHANNEL, shared } from './shared.js';
+import { CHANNEL, LAMPS, shared } from './shared.js';
 import { instanceModel, place, rng } from './models.js';
 import { createPlayground } from './playground.js';
 
@@ -20,6 +20,8 @@ function tiled(tex, rx, ry, srgb, aniso) {
 }
 const inPark = (x, z, pad = 0) => Math.hypot(x - PARK.x, z - PARK.z) < PARK.r + pad;
 const onPath = (x) => Math.abs(x - PATH_X) < 1.0;
+/** hard guard: a prop of footprint radius r at x must stay clear of the nala and its walls */
+const clearOfNala = (x, r) => Math.abs(x) - r >= CHANNEL.halfWidth + 0.55;
 
 /**
  * Lawns, wind-blown grass, a riverside promenade with lamps and benches,
@@ -70,7 +72,7 @@ export function createGreenery({ grassDiff, grassNor, wallDiff, models, aniso, m
       transformed.x += gust * 0.06 * bend;
       transformed.z += gust * 0.03 * bend;`);
   };
-  const bladeCount = mobile ? 8000 : 30000;
+  const bladeCount = mobile ? 2500 : 6000;   // sparse: the eye should go to the water and the media
   // generate, then bin into 12 m chunks so off-screen grass is culled
   const CH = 12, bins = new Map();
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
@@ -78,14 +80,14 @@ export function createGreenery({ grassDiff, grassNor, wallDiff, models, aniso, m
     let x, z, tries = 0;
     do {
       const side = R() < 0.5 ? -1 : 1;
-      x = side * (CHANNEL.halfWidth + 0.7 + Math.pow(R(), 1.6) * 11);
+      x = side * (CHANNEL.halfWidth + 2.5 + Math.pow(R(), 1.3) * 11);   // the bank next to the nala stays plain lawn
       z = zA + 8 + Math.pow(R(), 0.55) * (zB - zA - 8);
       tries++;
     } while ((inPark(x, z, 0.6) || onPath(x)) && tries < 8);
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), R() * Math.PI);
     const key = Math.floor(x / CH) + ':' + Math.floor(z / CH);
     if (!bins.has(key)) bins.set(key, []);
-    bins.get(key).push([m.compose(p.set(x, BANK_Y, z), q, s.set(1, 0.7 + R() * 0.7, 1)).clone(), c.setHSL(0.27 + R() * 0.06, 0.5 + R() * 0.2, 0.2 + R() * 0.1).clone()]);
+    bins.get(key).push([m.compose(p.set(x, BANK_Y, z), q, s.set(1, 0.5 + R() * 0.4, 1)).clone(), c.setHSL(0.27 + R() * 0.06, 0.5 + R() * 0.2, 0.2 + R() * 0.1).clone()]);
   }
   for (const list of bins.values()) {
     const blades = new THREE.InstancedMesh(bladeGeo, bladeMat, list.length);
@@ -120,11 +122,11 @@ export function createGreenery({ grassDiff, grassNor, wallDiff, models, aniso, m
     for (let i = 0; i < (mobile ? 22 : 40); i++) {
       const side = i % 2 ? 1 : -1;
       const z = zA + 6 + R() * (zB - zA - 6);
-      const x = side * (CHANNEL.halfWidth + 1.0 + R() * 0.5);
-      if (inPark(x, z, 0.5) || (side < 0 && z > -9 && z < -1)) continue;      // leave the staging area clear
-      list.push(place(x, BANK_Y, z, R() * 6, 0.8 + R() * 0.5));
+      const sc = 0.8 + R() * 0.5, x = side * (CHANNEL.halfWidth + 2.5 + R() * 0.8);
+      if (inPark(x, z, 0.5) || !clearOfNala(x, 0.9 * sc * 0.71)) continue;
+      list.push(place(x, BANK_Y, z, R() * 6, sc));
     }
-    group.add(instanceModel(models.shrub, list, { size: 0.9 }));
+    group.add(instanceModel(models.shrub, list, { size: 0.9, axis: 'max', variants: true }));
   }
   if (models.flowers) {
     const list = [];
@@ -132,20 +134,21 @@ export function createGreenery({ grassDiff, grassNor, wallDiff, models, aniso, m
       const a = R() * Math.PI * 2, r = PARK.r + 0.9 + R() * 0.6;
       const x = i < 50 ? PARK.x + Math.cos(a) * r : PATH_X - 1.0 - R() * 0.4;
       const z = i < 50 ? PARK.z + Math.sin(a) * r : zA + 10 + R() * (zB - zA - 10);
-      if (i < 50 && Math.cos(a) > 0.9) continue;                  // park entrance
-      list.push(place(x, BANK_Y, z, R() * 6, 0.7 + R() * 0.6));
+      const sc = 0.7 + R() * 0.6;
+      if ((i < 50 && Math.cos(a) > 0.9) || !clearOfNala(x, 0.45 * sc * 0.71)) continue;   // park entrance / nala guard
+      list.push(place(x, BANK_Y, z, R() * 6, sc));
     }
-    group.add(instanceModel(models.flowers, list, { size: 0.35, castShadow: false }));
+    group.add(instanceModel(models.flowers, list, { size: 0.45, axis: 'max', variants: true, castShadow: false }));
   }
   if (models.grassclump) {
     const list = [];
-    for (let i = 0; i < (mobile ? 60 : 140); i++) {
+    for (let i = 0; i < (mobile ? 12 : 25); i++) {
       const side = i % 2 ? 1 : -1;
-      const x = side * (CHANNEL.halfWidth + 0.75 + R() * 6), z = zA + 6 + R() * (zB - zA - 6);
-      if (inPark(x, z, 0.4) || onPath(x)) continue;
-      list.push(place(x, BANK_Y, z, R() * 6, 0.7 + R() * 0.7));
+      const sc = 0.7 + R() * 0.7, x = side * (CHANNEL.halfWidth + 3 + R() * 6), z = zA + 6 + R() * (zB - zA - 6);
+      if (inPark(x, z, 0.4) || onPath(x) || !clearOfNala(x, 0.5 * sc * 0.71)) continue;
+      list.push(place(x, BANK_Y, z, R() * 6, sc));
     }
-    group.add(instanceModel(models.grassclump, list, { size: 0.45, castShadow: false }));
+    group.add(instanceModel(models.grassclump, list, { size: 0.5, axis: 'max', variants: true, castShadow: false }));
   }
 
   /* ---- promenade furniture: benches facing the water, street lamps ---- */
@@ -156,7 +159,7 @@ export function createGreenery({ grassDiff, grassNor, wallDiff, models, aniso, m
   }
   if (models.lamp) {
     const list = [];
-    for (let z = zA + 6; z < zB; z += 9) list.push(place(PATH_X - 0.95, BANK_Y, z, Math.PI / 2));
+    for (let z = LAMPS.start; z < zB; z += LAMPS.step) list.push(place(PATH_X - 0.95, BANK_Y, z, Math.PI / 2));
     group.add(instanceModel(models.lamp, list, { size: 3.6 }));
   }
 

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CHANNEL, ROWS_Z, FLOW_SPEED, shared, TURBIDITY_GLSL } from './shared.js';
+import { CHANNEL, MODULE, ZONE_START, ZONE_END, FLOW_SPEED, shared, TURBIDITY_GLSL } from './shared.js';
 
 const LEN = CHANNEL.zEnd - CHANNEL.zStart;
 
@@ -22,7 +22,7 @@ export function createDebris({ count }) {
   geo.setAttribute('aData', new THREE.InstancedBufferAttribute(data, 4));
 
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.75, side: THREE.DoubleSide });
-  const extra = { uFlow: { value: FLOW_SPEED }, uBoom: { value: ROWS_Z[0] }, uLen: { value: LEN }, uZ0: { value: CHANNEL.zStart } };
+  const extra = { uFlow: { value: FLOW_SPEED }, uBoom: { value: ZONE_START }, uLen: { value: LEN }, uZ0: { value: CHANNEL.zStart } };
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, shared, extra);
     sh.vertexShader = `attribute vec4 aData;\nuniform float uTime, uFlow, uInstalled, uBoom, uLen, uZ0;\n` + sh.vertexShader.replace('#include <project_vertex>', /* glsl */`
@@ -60,17 +60,16 @@ export function createDebris({ count }) {
  * at the Bio-Lace zone it is pulled onto the nearest rope, and downstream of
  * the zone the water is left clear.
  */
-export function createSludge({ count, ropeXs, span }) {
+export function createSludge({ count, grid }) {
   const pos = new Float32Array(count * 3), seed = new Float32Array(count);
   for (let i = 0; i < count; i++) {
     const depth = Math.pow(Math.random(), 1.8);                 // most near the surface where you can see them
-    pos.set([(Math.random() * 2 - 1) * (CHANNEL.halfWidth - 0.1), CHANNEL.waterY - 0.03 - depth * 1.3, CHANNEL.zStart + Math.random() * LEN], i * 3);
+    pos.set([(Math.random() * 2 - 1) * (CHANNEL.halfWidth - 0.1), CHANNEL.waterY - 0.03 - depth * (CHANNEL.waterY - CHANNEL.bedY - 0.1), CHANNEL.zStart + Math.random() * LEN], i * 3);
     seed[i] = Math.random();
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
-  const step = (ropeXs[ropeXs.length - 1] - ropeXs[0]) / (ropeXs.length - 1);
 
   const mat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false,
@@ -78,29 +77,34 @@ export function createSludge({ count, ropeXs, span }) {
       ...shared,
       uCapture: { value: 0 }, uScale: { value: 600 }, uFlow: { value: FLOW_SPEED },
       uLen: { value: LEN }, uZ0: { value: CHANNEL.zStart },
-      uRows: { value: new THREE.Vector3(...ROWS_Z) },
-      uRope0: { value: ropeXs[0] }, uRopeStep: { value: step }, uRopeN: { value: ropeXs.length - 1 },
+      uX0: { value: grid.x0 }, uPitchX: { value: grid.pitchX }, uNx: { value: grid.nx - 1 },
+      uZ0m: { value: grid.z0 }, uPitchZ: { value: grid.pitchZ }, uNz: { value: grid.nz - 1 },
+      uModZ: { value: grid.modulesZ.slice() }, uStrandTop: { value: grid.top }, uStrandLen: { value: grid.len },
     },
     vertexShader: /* glsl */`
       ${TURBIDITY_GLSL}
       attribute float aSeed;
-      uniform float uCapture, uScale, uFlow, uLen, uZ0, uRope0, uRopeStep, uRopeN;
-      uniform vec3 uRows;
+      uniform float uCapture, uScale, uFlow, uLen, uZ0, uX0, uPitchX, uNx, uZ0m, uPitchZ, uNz, uStrandTop, uStrandLen;
+      uniform float uModZ[${MODULE.count}];
       varying float vAlpha; varying vec3 vCol;
       void main() {
         float z = uZ0 + mod(position.z + uTime * uFlow * (0.7 + aSeed * 0.4) - uZ0, uLen);
         vec3 p = vec3(position.x + sin(uTime * 0.6 + aSeed * 40.0) * 0.08, position.y + sin(uTime * 0.8 + aSeed * 17.0) * 0.04, z);
 
-        // capture: approach the rope zone → drawn onto the nearest rope
-        float approach = smoothstep(${(ROWS_Z[0] - 3).toFixed(1)}, ${ROWS_Z[0].toFixed(1)}, z);
+        // capture: approaching the Bio-Lace frames → drawn onto a strand of the curtain
+        float approach = smoothstep(${(ZONE_START - 3).toFixed(1)}, ${ZONE_START.toFixed(1)}, z);
         float k = clamp(uCapture * 1.4 - aSeed * 0.4, 0.0, 1.0) * approach;
-        float ri = clamp(floor((p.x - uRope0) / uRopeStep + 0.5), 0.0, uRopeN);
-        float rowZ = aSeed < 0.33 ? uRows.x : (aSeed < 0.66 ? uRows.y : uRows.z);
-        vec3 target = vec3(uRope0 + ri * uRopeStep + (aSeed - 0.5) * 0.09, clamp(p.y, -1.2, -0.08), rowZ + (fract(aSeed * 7.0) - 0.5) * 0.09);
+        float ri = clamp(floor((p.x - uX0) / uPitchX + 0.5), 0.0, uNx);
+        int mi = int(min(floor(aSeed * ${MODULE.count}.0), ${MODULE.count - 1}.0));
+        float rj = floor(fract(aSeed * 13.0) * (uNz + 1.0));
+        float ang = aSeed * 40.0;
+        vec3 target = vec3(uX0 + ri * uPitchX + cos(ang) * 0.024,
+                           clamp(p.y, uStrandTop - uStrandLen + 0.04, -0.04),
+                           uModZ[mi] + uZ0m + rj * uPitchZ + sin(ang) * 0.024);
         p = mix(p, target, k);
 
         // downstream of the zone, captured water carries no sludge
-        float downstream = smoothstep(${(ROWS_Z[0] - 0.5).toFixed(1)}, ${(ROWS_Z[2] + 1).toFixed(1)}, z);
+        float downstream = smoothstep(${(ZONE_START - 0.5).toFixed(1)}, ${(ZONE_END + 1).toFixed(1)}, z);
         float a = 1.0 - downstream * clamp(uCapture * 1.3, 0.0, 1.0);
 
         float depth = max(0.0, -p.y);
@@ -126,7 +130,7 @@ export function createSludge({ count, ropeXs, span }) {
   const points = new THREE.Points(geo, mat);
   points.frustumCulled = false;
   points.renderOrder = 1;          // before the water surface
-  return { points, capture: mat.uniforms.uCapture, scale: mat.uniforms.uScale, span };
+  return { points, capture: mat.uniforms.uCapture, scale: mat.uniforms.uScale };
 }
 
 /**
@@ -134,14 +138,14 @@ export function createSludge({ count, ropeXs, span }) {
  * camera is looking at, settling onto the fibres as attach goes 0 → 1, then
  * fading into the dark biofilm as the sludge builds up.
  */
-export function createMicrobes({ count, ropeXs, rows, ropeTop }) {
+export function createMicrobes({ count, grid, moduleIndex = grid.modulesZ.length - 1 }) {
   const pos = new Float32Array(count * 3), tgt = new Float32Array(count * 3), seed = new Float32Array(count);
   for (let i = 0; i < count; i++) {
-    const rx = ropeXs[Math.floor(Math.random() * ropeXs.length)];
-    const rz = rows[Math.floor(Math.random() * rows.length)];
-    const a = Math.random() * Math.PI * 2, y = ropeTop - Math.random() * 0.85;
-    tgt.set([rx + Math.cos(a) * 0.068, y, rz + Math.sin(a) * 0.068], i * 3);
-    const r = 0.12 + Math.random() * 0.45, b = Math.random() * Math.PI * 2;
+    const rx = grid.x0 + Math.floor(Math.random() * grid.nx) * grid.pitchX;
+    const rz = grid.modulesZ[moduleIndex] + grid.z0 + (grid.nz - 1 - Math.floor(Math.random() * 3)) * grid.pitchZ;
+    const a = Math.random() * Math.PI * 2, y = grid.top - 0.03 - Math.random() * (grid.len * 0.8);   // on the submerged strands
+    tgt.set([rx + Math.cos(a) * 0.022, y, rz + Math.sin(a) * 0.022], i * 3);
+    const r = 0.04 + Math.random() * 0.22, b = Math.random() * Math.PI * 2;
     pos.set([rx + Math.cos(b) * r, y + (Math.random() - 0.5) * 0.4, rz + Math.sin(b) * r], i * 3);
     seed[i] = Math.random();
   }

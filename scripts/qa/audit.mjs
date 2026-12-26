@@ -47,6 +47,10 @@ try {
     await sleep(1500);
     const hand = await page.eval(`(() => { const p = document.querySelector('#proof'); const bg = getComputedStyle(p).backgroundColor; const r = p.getBoundingClientRect(); return { bg, top: Math.round(r.top) }; })()`);
     check(/rgb\(|rgba\(.*,\s*1\)/.test(hand.bg) && !/,\s*0(\.\d+)?\)$/.test(hand.bg), 'hand-off: #proof has an opaque background', hand.bg);
+    // regression: after the story, scrolling back to the top must bring the landscape view back (no refresh)
+    await page.eval('scrollTo(0, 0); 1');
+    const back = await waitFor(page, 'window.__biolace && window.__biolace.g !== undefined && window.__biolace.g < 0.02', 20000);
+    check(back, 'scroll back to top: camera returns to the landscape view', 'camera path ' + (await page.eval('window.__biolace ? (+window.__biolace.g).toFixed(4) : "n/a"')));
     // axe at the hero and each stage
     await page.scrollTo({ s: 0 }); await sleep(1500);
     await page.eval(axeSrc + ';1');

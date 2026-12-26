@@ -29,17 +29,48 @@ export function normalised(object, opts) {
  * frustum culling can skip the ones out of view – a single InstancedMesh
  * spanning the whole world is never culled.
  */
-export function instanceModel(object, placements, { size = 1, axis = 'y', castShadow = true, receiveShadow = true, tint, chunk = 14 } = {}) {
-  const norm = normaliseMatrix(object, { size, axis });
+export function instanceModel(object, placements, { size = 1, axis = 'y', castShadow = true, receiveShadow = true, tint, chunk = 14, variants = false } = {}) {
   const group = new THREE.Group();
   const tmp = new THREE.Matrix4(), v = new THREE.Vector3();
-  const bins = new Map();
-  placements.forEach((p, i) => {
-    v.setFromMatrixPosition(p);
-    const key = Math.floor(v.x / chunk) + ':' + Math.floor(v.z / chunk);
-    if (!bins.has(key)) bins.set(key, []);
-    bins.get(key).push(i);
-  });
+  const binOf = (list) => {
+    const bins = new Map();
+    list.forEach((i) => {
+      v.setFromMatrixPosition(placements[i]);
+      const key = Math.floor(v.x / chunk) + ':' + Math.floor(v.z / chunk);
+      if (!bins.has(key)) bins.set(key, []);
+      bins.get(key).push(i);
+    });
+    return bins;
+  };
+
+  if (variants) {
+    // "variant strip" assets: each mesh is one clump/plant laid out beside the others. Normalise every
+    // variant by its own bounds (largest side = size) and give each placement exactly one variant, so a
+    // placement is one small clump – never the whole metres-wide strip.
+    object.updateMatrixWorld(true);
+    const meshes = [];
+    object.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    const box = new THREE.Box3(), dim = new THREE.Vector3(), c = new THREE.Vector3();
+    meshes.forEach((o, vi) => {
+      o.geometry.computeBoundingBox();
+      box.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+      box.getSize(dim); box.getCenter(c);
+      const s = size / (axis === 'y' ? dim.y : Math.max(dim.x, dim.y, dim.z));
+      const norm = new THREE.Matrix4().makeScale(s, s, s).multiply(new THREE.Matrix4().makeTranslation(-c.x, -box.min.y, -c.z)).multiply(o.matrixWorld);
+      const mine = placements.map((_, i) => i).filter((i) => i % meshes.length === vi);
+      for (const idx of binOf(mine).values()) {
+        const im = new THREE.InstancedMesh(o.geometry, o.material, idx.length);
+        idx.forEach((pi, k) => im.setMatrixAt(k, tmp.multiplyMatrices(placements[pi], norm)));
+        im.castShadow = castShadow; im.receiveShadow = receiveShadow;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
+    });
+    return group;
+  }
+
+  const norm = normaliseMatrix(object, { size, axis });
+  const bins = binOf(placements.map((_, i) => i));
   object.traverse((o) => {
     if (!o.isMesh) return;
     const mat = tint ? o.material.clone() : o.material;

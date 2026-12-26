@@ -75,7 +75,7 @@ export function createLife({ gltfs, mobile, fishYaw = 0, kidYaw = 0 }) {
       group.add(holder);
       actors.push({
         kind: i === 0 ? 'jumper' : 'fish', holder,
-        cx: (R() - 0.5) * 3.6, cz: 0.5 + R() * 12, ax: 0.5 + R() * 1.1, az: 1 + R() * 2.4,
+        cx: (R() - 0.5) * (CHANNEL.halfWidth - 0.5) * 2, cz: 0.5 + R() * 12, ax: 0.15 + R() * 0.3, az: 1 + R() * 2.4,
         w: 0.25 + R() * 0.35, ph: R() * 6.28, depth: 0.35 + R() * 0.55, vis: 0,
       });
     }
@@ -88,7 +88,7 @@ export function createLife({ gltfs, mobile, fishYaw = 0, kidYaw = 0 }) {
       wrap.traverse((o) => { if (o.isMesh) o.castShadow = true; });
       const holder = new THREE.Group(); holder.add(wrap);
       group.add(holder);
-      actors.push({ kind: 'duck', holder, cx: (i - 1) * 1.4, cz: 4 + i * 3.2, ph: i * 2.1, vis: 0 });
+      actors.push({ kind: 'duck', holder, cx: (i - 1) * (CHANNEL.halfWidth - 0.45), cz: 4 + i * 3.2, ph: i * 2.1, vis: 0 });
     }
   }
 
@@ -126,23 +126,23 @@ export function createLife({ gltfs, mobile, fishYaw = 0, kidYaw = 0 }) {
           const x = a.cx + Math.sin(t) * a.ax, z = a.cz + Math.cos(t * 0.7) * a.az;
           const x2 = a.cx + Math.sin(t + 0.05) * a.ax, z2 = a.cz + Math.cos((t + 0.05) * 0.7) * a.az;
           let y = -a.depth + Math.sin(t * 2.3) * 0.05;
-          const target = clamp01(cleanAtJS(z) * 1.4 - 0.2) * life;
+          const target = clamp01((cleanAtJS(z) - 0.85) * 20) * life;   // only where the water is < 15% brown (past module 4)
           a.vis += (target - a.vis) * Math.min(1, dt * 2.5);
           let pitch = 0;
           if (a.kind === 'jumper' && a.vis > 0.9) {             // a leap every 7 s
             const j = (time % 7) / 1.1;
             if (j < 1) { y = -0.2 + Math.sin(j * Math.PI) * 0.75; pitch = Math.cos(j * Math.PI) * 0.9; }
           }
-          a.holder.position.set(Math.max(-2.7, Math.min(2.7, x)), y, z);
+          a.holder.position.set(Math.max(-(CHANNEL.halfWidth - 0.25), Math.min(CHANNEL.halfWidth - 0.25, x)), y, z);
           a.holder.rotation.set(0, Math.atan2(x2 - x, z2 - z), 0);
           a.holder.rotateX(-pitch);
           a.holder.scale.setScalar(Math.max(0.001, a.vis));
           a.holder.visible = a.vis > 0.01;
         } else if (a.kind === 'duck') {
           const z = a.cz + Math.sin(time * 0.12 + a.ph) * 1.5;
-          const target = clamp01(cleanAtJS(z) * 1.5 - 0.3) * life;
+          const target = clamp01((cleanAtJS(z) - 0.85) * 20) * life;
           a.vis += (target - a.vis) * Math.min(1, dt * 2);
-          a.holder.position.set(a.cx + Math.sin(time * 0.2 + a.ph) * 0.6, Math.sin(time * 1.6 + a.ph) * 0.012, z);
+          a.holder.position.set(a.cx + Math.sin(time * 0.2 + a.ph) * 0.2, Math.sin(time * 1.6 + a.ph) * 0.012, z);
           a.holder.rotation.y = Math.PI + Math.sin(time * 0.3 + a.ph) * 0.6;
           a.holder.scale.setScalar(Math.max(0.001, a.vis));
           a.holder.visible = a.vis > 0.01;

@@ -4,16 +4,42 @@ import * as THREE from 'three';
    World layout (metres). Water flows along +Z, towards the hero camera.
    ------------------------------------------------------------------ */
 export const CHANNEL = {
-  halfWidth: 3,          // inner wall faces at x = ±3
+  halfWidth: 1.2,        // inner wall faces at x = ±1.2 – a 2.4 m nala, like the reference installation
   waterY: 0,             // water surface
-  bedY: -1.4,            // channel bed
-  wallTop: 1.2,
+  bedY: -1.15,           // channel bed
+  wallTop: 0.45,         // banks sit only 0.45 m above the water: a full nala
   zStart: -52,           // upstream end
   zEnd: 16,              // downstream end (behind the hero camera)
 };
-export const ROWS_Z = [-7, -5, -3];      // Bio-Lace float rows (first row = upstream boom)
-export const ZONE_START = ROWS_Z[0];
-export const FLOW_SPEED = 1.15;          // m/s surface current
+/**
+ * Bio-Lace modules as installed in the reference photo: rectangular frames of
+ * thin white rods spanning the nala, each carrying a dense curtain of short
+ * lace strands, placed one after another with open water between them.
+ */
+/** street lamps on the left bank: one every 9 m – the modules are installed opposite them */
+export const LAMPS = { start: CHANNEL.zStart + 6, step: 9 };
+export const MODULE = {
+  count: 4, length: 1.3,
+  width: CHANNEL.halfWidth * 2 - 0.1,
+  pitchX: 0.13, pitchZ: 0.19,            // strand spacing across / along the flow – the same on every module
+  strandLen: 0.72,
+  frameY: -0.06,                         // threads ~6 cm under water: the media is fully submerged
+  railY: -0.01,                          // steel side rails sit at the waterline on the walls
+};
+/** module centres, upstream → downstream: the lamp positions from z = -28 to z = -1 (9 m apart) */
+export const MODULES_Z = Array.from({ length: MODULE.count }, (_, i) => LAMPS.start + (2 + i) * LAMPS.step);
+export const MODULE_EDGES = MODULES_Z.map((z) => z - MODULE.length / 2);   // upstream edge of each module
+export const ZONE_START = MODULE_EDGES[0];
+export const ZONE_END = MODULES_Z[MODULE.count - 1] + MODULE.length / 2;
+/** treatment as the water flows through the modules (final state, scaled by uClean / uSludge) */
+/** brown fraction of the water along the nala: inlet 100% → M1 80% → M2 60% → M3 35% → M4 10%, one smooth curve (no bands) */
+export const BROWN_PTS = [[-40, 1.0], [MODULES_Z[0], 0.8], [MODULES_Z[1], 0.6], [MODULES_Z[2], 0.35], [MODULES_Z[3], 0.10]];
+/** water colour by brown level – the hue stays brown and just gets lighter/clearer, never green or teal */
+export const BROWN_STOPS = [[1.0, '#4a3a24'], [0.8, '#5e4a2e'], [0.6, '#76603f'], [0.35, '#8e7c5c'], [0.10, '#9a9a8c']];   // darker than the mockup: the scene's lighting/tone mapping brightens the surface
+/** sRGB hex → linear GLSL vec3 (same conversion THREE.Color applies to colour uniforms) */
+const glslCol = (hex) => { const c = new THREE.Color(hex); return 'vec3(' + [c.r, c.g, c.b].map((v) => v.toFixed(4)).join(', ') + ')'; };
+export const STAIN_STEPS = [0.6, 0.4, 0.22, 0.08];   // biofilm on each module's strands: follows the load (M1 meets the dirtiest water)
+export const FLOW_SPEED = 0.45;          // m/s surface current – a slow nala
 
 /* ------------------------------------------------------------------
    Uniforms shared by every material, so the water surface, the
@@ -23,7 +49,6 @@ export const FLOW_SPEED = 1.15;          // m/s surface current
 export const shared = {
   uTime:      { value: 0 },
   uClean:     { value: 0 },   // 0..1 purification strength
-  uFront:     { value: 0 },   // metres the clean water has travelled past the rope zone
   uInstalled: { value: 0 },   // 0..1 Bio-Lace floats sitting in the water
   uDirtyCol:  { value: new THREE.Color('#3b3627') },   // sewage grey-brown
   uCleanCol:  { value: new THREE.Color('#1f8a7e') },   // clear river teal
@@ -34,7 +59,6 @@ export const shared = {
 export const TURBIDITY_GLSL = /* glsl */`
   uniform float uTime;
   uniform float uClean;
-  uniform float uFront;
   uniform float uInstalled;
   uniform vec3 uDirtyCol;
   uniform vec3 uCleanCol;
@@ -43,11 +67,27 @@ export const TURBIDITY_GLSL = /* glsl */`
 
   // 0 = untouched sewage, 1 = purified. Clean water starts inside the
   // rope zone and is carried downstream (towards +z) by the current.
-  float cleanAt(float z) {
-    float through = smoothstep(${(ZONE_START - 0.5).toFixed(2)}, ${(ROWS_Z[2] + 0.5).toFixed(2)}, z);
-    float front   = 1.0 - smoothstep(${ZONE_START.toFixed(2)} + uFront - 3.0, ${ZONE_START.toFixed(2)} + uFront, z);
-    return uClean * through * front;
+  // the water gets cleaner in steps as it flows through each Bio-Lace module (blend ±0.25 m at each edge)
+  float stepAt(float z, float e) { return smoothstep(e - 0.25, e + 0.25, z); }
+  float brownAt(float z) {
+    if (z <= ${BROWN_PTS[0][0].toFixed(3)}) return ${BROWN_PTS[0][1].toFixed(3)};
+${BROWN_PTS.slice(1).map(([z1, b1], i) => "    if (z <= " + z1.toFixed(3) + ") return mix(" + BROWN_PTS[i][1].toFixed(3) + ", " + b1.toFixed(3) + ", smoothstep(" + BROWN_PTS[i][0].toFixed(3) + ", " + z1.toFixed(3) + ", z));").join("\n")}
+    return ${BROWN_PTS[BROWN_PTS.length - 1][1].toFixed(3)};
   }
+  float cleanAt(float z) { return uClean * (1.0 - brownAt(z)); }
+  // stain of the module a point belongs to (strands only exist inside modules)
+  float stainAt(float z) {
+    float st = 0.0;
+${MODULE_EDGES.map((e, i) => "    st += " + STAIN_STEPS[i].toFixed(3) + " * smoothstep(" + (e - 0.15).toFixed(3) + ", " + (e + 0.05).toFixed(3) + ", z) * (1.0 - smoothstep(" + (e + MODULE.length - 0.05).toFixed(3) + ", " + (e + MODULE.length + 0.15).toFixed(3) + ", z));").join("\n")}
+    return st;
+  }
+  // water colour from its brown level (smooth along the nala)
+  vec3 waterColAt(float z) {
+    float b = brownAt(z);
+${BROWN_STOPS.slice(1).map(([b1, h1], i) => "    if (b >= " + b1.toFixed(3) + ") return mix(" + glslCol(h1) + ", " + glslCol(BROWN_STOPS[i][1]) + ", (b - " + b1.toFixed(3) + ") / " + (BROWN_STOPS[i][0] - b1).toFixed(3) + ");").join("\n")}
+    return ${glslCol(BROWN_STOPS[BROWN_STOPS.length - 1][1])};
+  }
+  float waterAlphaAt(float z) { return mix(0.45, 0.9, brownAt(z)); }   // dirty water is opaque, cleaner water see-through
   float turbidityAt(float z) { return 1.0 - 0.95 * cleanAt(z); }
 
   // stages: the water around the studied rope clears like a window, so the
@@ -67,8 +107,9 @@ export const TURBIDITY_GLSL = /* glsl */`
   vec3 underwater(vec3 col, vec3 wp) {
     float depth = max(0.0, ${CHANNEL.waterY.toFixed(2)} - wp.y);
     float t = viewTurbidity(wp);
-    vec3 wc = mix(uCleanCol * 0.55, uDirtyCol * 0.6, t);
-    float k = 1.0 - exp(-depth * mix(0.45, 2.8, t));
+    vec3 wc = waterColAt(wp.z) * 0.58;
+    wc = mix(wc, vec3(dot(wc, vec3(0.3333))), 0.3 * lensAt(wp.xz));   // the clarity window is neutral, so media colours read true
+    float k = 1.0 - exp(-depth * mix(0.45, 1.9, t));   // submerged media still reads faintly through dirty water
     return mix(col, wc, k);
   }
 `;
@@ -120,9 +161,12 @@ export const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t +
 const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 /** CPU copy of cleanAt() in TURBIDITY_GLSL – used to show life only where the water is clean. */
 export function cleanAtJS(z) {
-  const through = smooth(ZONE_START - 0.5, ROWS_Z[2] + 0.5, z);
-  const front = 1 - smooth(ZONE_START + shared.uFront.value - 3, ZONE_START + shared.uFront.value, z);
-  return shared.uClean.value * through * front;
+  let c = 0;
+  let b = BROWN_PTS[BROWN_PTS.length - 1][1];
+  if (z <= BROWN_PTS[0][0]) b = BROWN_PTS[0][1];
+  else for (let i = 1; i < BROWN_PTS.length; i++) if (z <= BROWN_PTS[i][0]) { b = lerp(BROWN_PTS[i - 1][1], BROWN_PTS[i][1], smooth(BROWN_PTS[i - 1][0], BROWN_PTS[i][0], z)); break; }
+  c = 1 - b;
+  return shared.uClean.value * c;
 }
 
 /**

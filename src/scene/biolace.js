@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { CHANNEL, ROWS_Z, patchUnderwater } from './shared.js';
+import { MODULE, MODULES_Z, patchUnderwater } from './shared.js';
 
 const TAU = Math.PI * 2;
 
@@ -58,16 +58,33 @@ export function createRopeMaterial(sludgeUniform) {
         _bp += instanceMatrix[3].xyz * 3.7;
       #endif
       float _bv = fbm3(_bp * 26.0);
-      transformed += objectNormal * uSludge * 0.006 * smoothstep(0.35, 0.8, _bv);`,
+      transformed += objectNormal * uSludge * 0.006 * smoothstep(0.35, 0.8, _bv);
+      // strands lean a little downstream (+z, world) and sway in the slow current; more towards the free end
+      float _d = clamp(-position.y / ${MODULE.strandLen.toFixed(2)}, 0.0, 1.0);
+      float _ph = 0.0;
+      mat3 _toLocal = mat3(1.0);
+      #ifdef USE_INSTANCING
+        _ph = instanceMatrix[3].x * 7.0 + instanceMatrix[3].z * 3.0;
+        _toLocal = transpose(mat3(instanceMatrix));
+      #endif
+      vec3 _lean = vec3(0.012 * sin(uTime * 0.6 + _ph * 1.3), 0.0, 0.04 + 0.018 * sin(uTime * 0.8 + _ph));
+      transformed += _toLocal * _lean * _d * _d;`,
     afterColor: /* glsl */`
+      // the stain of this module (follows the load: M1 most biofilm … M4 almost white)
+      float sl = uSludge * stainAt(vWP.z);
+      // braided lace: fine diagonal bands along each cord (cheap strands get their braid from this)
+      float braid = sin(vWP.y * 110.0 + (vWP.x + vWP.z) * 70.0) * sin(vWP.y * 110.0 - (vWP.x - vWP.z) * 70.0);
+      diffuseColor.rgb *= 0.84 + 0.16 * smoothstep(-0.4, 0.4, braid);
       // sludge collects underwater first, then creeps up the wet fibres
       float sub = smoothstep(0.15, -0.25, vWP.y);
       float sn = fbm3(vWP * 55.0) * 0.6 + fbm3(vWP * 9.0) * 0.4 + sub * 0.35;
-      float cover = smoothstep(1.0 - uSludge * 1.3, 1.32 - uSludge * 1.3, sn);
+      // patchy biofilm, never a solid colour: more on the submerged part and in noise blotches
+      float pk = clamp(sl * (0.5 + 0.9 * sub) * (0.45 + 1.0 * sn), 0.0, 1.0);
+      float cover = smoothstep(1.0 - sl * 0.6, 1.3 - sl * 0.6, sn) * smoothstep(0.45, 0.6, sl) * 0.7;   // a few dark colonies, only on module 1
       float grain = vnoise3(vWP * 140.0);
-      vec3 sludgeCol = mix(vec3(0.016, 0.014, 0.011), vec3(0.075, 0.058, 0.035), grain * grain);
-      // the whole rope stains brown first, then the black sludge colonies take over
-      diffuseColor.rgb *= mix(vec3(1.0), vec3(0.52, 0.45, 0.34), smoothstep(0.0, 0.6, uSludge));
+      vec3 sludgeCol = mix(vec3(0.10, 0.075, 0.045), vec3(0.18, 0.14, 0.085), grain * grain);   // dark brown, not black
+      vec3 stainTone = mix(vec3(0.79, 0.68, 0.50), vec3(0.43, 0.33, 0.21), smoothstep(0.3, 0.8, pk));   // light tan → mid-brown
+      diffuseColor.rgb *= mix(vec3(1.0), stainTone, smoothstep(0.0, 0.3, pk));
       diffuseColor.rgb = mix(diffuseColor.rgb, sludgeCol, cover);
       // wet fibres are darker even before sludge arrives
       diffuseColor.rgb *= mix(1.0, 0.72, sub * uInstalled);`,
@@ -75,120 +92,114 @@ export function createRopeMaterial(sludgeUniform) {
     afterOpaque: /* glsl */`
       float fres = pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 2.0);
       // light glows through the thin fibre edges; the core of each strand lets the scene show through
-      gl_FragColor.rgb += vec3(0.82, 0.95, 0.92) * fres * 0.35 * (1.0 - cover);
-      float stain = smoothstep(0.0, 0.6, uSludge);
-      gl_FragColor.a = mix(mix(0.24, 0.88, fres), 1.0, max(cover, stain * 0.55));
+      float stain = smoothstep(0.0, 0.3, pk);
+      gl_FragColor.rgb += vec3(0.82, 0.95, 0.92) * fres * 0.35 * (1.0 - cover) * (1.0 - 0.75 * stain);
+      gl_FragColor.a = mix(mix(0.24, 0.88, fres), 1.0, max(cover, stain * 0.8));
       // dappled sunlight on the submerged fibres wherever the water is clear enough to see them
       float seen = (1.0 - viewTurbidity(vWP)) * step(vWP.y, 0.0);
-      gl_FragColor.rgb += vec3(0.5, 0.72, 0.66) * caustic(vWP.xz * 3.0 + vWP.y, uTime) * seen * 0.55 * (1.0 - cover);`,
+      gl_FragColor.rgb += vec3(0.5, 0.72, 0.66) * caustic(vWP.xz * 3.0 + vWP.y, uTime) * seen * 0.55 * (1.0 - cover) * (1.0 - 0.6 * stain);`,
   });
 }
 
 /**
- * Three rows of floating Bio-Lace modules: an HDPE float pipe across the
- * channel with braided ropes hanging into the water.
+ * Bio-Lace modules as approved (v7): installed opposite the street lamps, 9 m apart.
+ * Steel rails only along the two walls (at the waterline, on small brackets); taut threads
+ * span wall to wall with a slight sag and carry the lace strands. Everything below the rails
+ * is fully submerged. Every module carries the same strand grid.
  */
 export function createModules({ mobile }) {
   const sludge = { value: 0 };
-  const ropeMat = createRopeMaterial(sludge);
-  const perRow = mobile ? 7 : 9;
-  const ropeLen = 1.22;
-  const ropeGeo = makeRopeGeometry({ len: ropeLen, detail: mobile ? 0.6 : 1, loops: mobile ? 26 : 46 });
-  // the row the camera studies in close-up gets denser strands and more lace loops
-  const ropeGeoHi = mobile ? ropeGeo : makeRopeGeometry({ len: ropeLen, detail: 1.35, loops: 60 });
-  const floatMat = new THREE.MeshPhysicalMaterial({ color: '#dfe6e3', roughness: 0.38, clearcoat: 0.4, clearcoatRoughness: 0.5 });
-  const bandMat = new THREE.MeshStandardMaterial({ color: '#078744', roughness: 0.55 });   // brand band on the beams
-  const steelMat = new THREE.MeshStandardMaterial({ color: '#6d726f', roughness: 0.45, metalness: 0.8 });
-  const hairMat = new THREE.LineBasicMaterial({ color: '#dfe7e3', transparent: true, opacity: 0.35, depthWrite: false });
-  const span = CHANNEL.halfWidth * 2 - 0.6;
+  // only the module studied in the closest close-up (the last one) is translucent; the others draw
+  // opaque so the GPU can reject hidden pixels (many overlapping translucent strands are fill-rate heavy)
+  const strandMat = createRopeMaterial(sludge);
+  const strandMatOpaque = createRopeMaterial(sludge);
+  strandMatOpaque.transparent = false;
+  const steel = new THREE.MeshStandardMaterial({ color: '#a9b0b4', metalness: 0.9, roughness: 0.35 });
+  const threadMat = new THREE.MeshStandardMaterial({ color: '#efefe8', roughness: 0.6 });
 
-  const rows = ROWS_Z.map((z, r) => {
-    const row = new THREE.Group();
-    row.position.z = z;
+  const { length: L, width: W, strandLen, frameY, railY } = MODULE;
+  const pitchX = mobile ? 0.17 : MODULE.pitchX, pitchZ = MODULE.pitchZ;
+  const nx = Math.floor(W / pitchX), nz = Math.floor(L / pitchZ);
+  const x0 = -((nx - 1) * pitchX) / 2, z0 = -((nz - 1) * pitchZ) / 2;
+  const railX = W / 2 + 0.015;                         // rails hug the wall faces
+  const SAG = 0.02;
+  const sagAt = (x) => SAG * (1 - (x / railX) ** 2);
 
-    // HDPE beam spanning wall to wall, resting on steel brackets bolted to the walls
-    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, CHANNEL.halfWidth * 2 - 0.02, 20), floatMat);
-    pipe.rotation.z = Math.PI / 2;
-    row.add(pipe);
-    for (const side of [-1, 1]) {
-      const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.34, 0.3), steelMat);
-      bracket.position.set(side * (CHANNEL.halfWidth - 0.08), -0.08, 0);
-      row.add(bracket);
-    }
-    for (const x of [-span / 2 + 0.35, 0, span / 2 - 0.35]) {
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.114, 0.114, 0.14, 20), bandMat);
-      band.rotation.z = Math.PI / 2; band.position.x = x; row.add(band);
-    }
+  // strands: braided lace on every module (never plain rods) – near braid for the front rows each close-up studies,
+  // a lighter far braid behind (and for every strand on mobile)
+  const cheap = makeRopeGeometry({ len: strandLen, R: 0.016, strands: 4, tube: 0.006, loops: 4, detail: 0.15 });
+  const detailed = mobile ? null : makeRopeGeometry({ len: strandLen, R: 0.016, strands: 4, tube: 0.0055, loops: 14, detail: 0.35 });
+  const nearMeshes = [];   // [mesh, moduleZ] – only the studied module casts strand shadows (speed)
 
-    const ropes = new THREE.InstancedMesh(r === ROWS_Z.length - 1 ? ropeGeoHi : ropeGeo, ropeMat, perRow);
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
-    const xs = [];
-    for (let i = 0; i < perRow; i++) {
-      const x = -span / 2 + 0.3 + (i / (perRow - 1)) * (span - 0.6);
-      xs.push(x);
-      q.setFromEuler(new THREE.Euler(0, Math.random() * TAU, 0));
-      s.set(1, 0.9 + Math.random() * 0.2, 1);
-      m.compose(new THREE.Vector3(x, -0.06, 0), q, s);
-      ropes.setMatrixAt(i, m);
-    }
-    ropes.computeBoundingSphere();
-    ropes.renderOrder = 1;                                   // translucent: draw before the water surface
-    row.add(ropes);
-
-    // loose fibre hairs around each rope
-    const hairCount = (mobile ? 90 : 170) * perRow;
-    const hp = new Float32Array(hairCount * 6);
-    for (let i = 0; i < hairCount; i++) {
-      const x0 = xs[i % perRow], a = Math.random() * TAU, y = -0.08 - Math.random() * ropeLen, r0 = 0.055;
-      const l = 0.015 + Math.random() * 0.05;
-      hp.set([x0 + Math.cos(a) * r0, y, Math.sin(a) * r0, x0 + Math.cos(a) * (r0 + l), y + (Math.random() - 0.5) * 0.03, Math.sin(a) * (r0 + l)], i * 6);
-    }
-    const hg = new THREE.BufferGeometry();
-    hg.setAttribute('position', new THREE.BufferAttribute(hp, 3));
-    const hairs = new THREE.LineSegments(hg, hairMat);
-    row.add(hairs);
-
-    row.userData = { xs, phase: r * 1.7, ropes, hairs };
-    return row;
-  });
+  // one sagging thread, shared by every row (instanced)
+  const pts = [];
+  for (let k = 0; k <= 24; k++) { const x = -railX + (2 * railX * k) / 24; pts.push(new THREE.Vector3(x, -sagAt(x), 0)); }
+  const threadGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, 0.0045, 5);
+  const railGeo = new THREE.BoxGeometry(0.05, 0.07, L);
+  const bracketGeo = new THREE.BoxGeometry(0.06, 0.06, 0.08);
 
   const group = new THREE.Group();
-  rows.forEach(r => group.add(r));
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0), I = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
+  const focusIndex = MODULES_Z.length - 1;
 
-  const hairClean = new THREE.Color('#dfe7e3'), hairDirty = new THREE.Color('#1c1814');
-  const center = new THREE.Vector3();
-  const rowProgress = [0, 0, 0];
-  const smooth = (t) => t * t * (3 - 2 * t);
-  return {
-    group, rows, sludge, ropeLen, center, rowProgress,
-    /**
-     * install 0..1: the rows are lifted one after another off the left bank,
-     * swung over the wall and lowered into the nala; ropes unroll as they go in.
-     * y: final beam height (resting on the wall brackets).
-     */
-    update({ y, install, sludgeAmt, time, still }) {
-      sludge.value = sludgeAmt;
-      hairMat.color.copy(hairClean).lerp(hairDirty, Math.min(1, sludgeAmt * 1.2));
-      center.set(0, 0, 0);
-      rows.forEach((row, i) => {
-        const p = Math.min(1, Math.max(0, install * 1.75 - i * 0.375));
-        rowProgress[i] = p;
-        const e = smooth(p);
-        // staged on the bank (beam along the channel) → arc over the wall → resting across the channel
-        const bankX = -4.9 - i * 0.75, bankY = CHANNEL.wallTop + 0.42, bankZ = ROWS_Z[1];
-        const x = (1 - e) * (1 - e) * bankX + 2 * (1 - e) * e * (bankX * 0.35) + e * e * 0;
-        const yy = (1 - e) * (1 - e) * bankY + 2 * (1 - e) * e * (bankY + 1.6) + e * e * y;
-        const z = bankZ + (ROWS_Z[i] - bankZ) * e;
-        const settled = p >= 1 ? 1 : 0;
-        const bob = still ? 0 : Math.sin(time * 1.3 + row.userData.phase) * 0.025 * settled;
-        row.position.set(x, yy + bob, z);
-        row.rotation.set(still ? 0 : Math.sin(time * 0.9 + row.userData.phase) * 0.025 * settled, (1 - e) * Math.PI / 2, 0);
-        const unroll = 0.12 + 0.88 * smooth(Math.min(1, Math.max(0, (p - 0.55) / 0.45)));
-        row.userData.ropes.scale.y = unroll;
-        row.userData.hairs.scale.y = unroll;
-        center.add(row.position);
+  // rails + brackets for all modules: 2 instanced draws
+  const rails = new THREE.InstancedMesh(railGeo, steel, MODULES_Z.length * 2);
+  const brackets = new THREE.InstancedMesh(bracketGeo, steel, MODULES_Z.length * 4);
+  let ri = 0, bi = 0;
+  MODULES_Z.forEach((zc) => {
+    for (const side of [-1, 1]) {
+      rails.setMatrixAt(ri++, m.compose(p.set(side * railX, railY, zc), I, one));
+      for (const dz of [-L / 2 + 0.07, L / 2 - 0.07]) brackets.setMatrixAt(bi++, m.compose(p.set(side * (railX + 0.01), railY + 0.05, zc + dz), I, one));
+    }
+  });
+  for (const im of [rails, brackets]) { im.castShadow = im.receiveShadow = true; im.computeBoundingSphere(); group.add(im); }
+
+  // threads for all modules: 1 instanced draw
+  const threads = new THREE.InstancedMesh(threadGeo, threadMat, MODULES_Z.length * nz);
+  let ti = 0;
+  MODULES_Z.forEach((zc) => { for (let j = 0; j < nz; j++) threads.setMatrixAt(ti++, m.compose(p.set(0, frameY, zc + z0 + j * pitchZ), I, one)); });
+  threads.computeBoundingSphere();
+  group.add(threads);
+
+  // strands, per module (so frustum culling works)
+  MODULES_Z.forEach((zc, mi) => {
+    const cheapList = [], detailList = [];
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const close = detailed && j >= nz - 3;   // front rows of every module
+      const x = x0 + i * pitchX + (Math.random() - 0.5) * 0.02;
+      (close ? detailList : cheapList).push([x, zc + z0 + j * pitchZ + (Math.random() - 0.5) * 0.02]);
+    }
+    // the front rows exist twice (full-detail braid + light braid): only the studied module shows the full detail
+    const sets = [[cheap, cheapList, null], [detailed, detailList, 'near'], [detailed ? cheap : null, detailList, 'farFront']];
+    for (const [geo, list, role] of sets) {
+      if (!geo || !list.length) continue;
+      const im = new THREE.InstancedMesh(geo, mi === focusIndex ? strandMat : strandMatOpaque, list.length);
+      list.forEach(([x, z], k) => {
+        q.setFromAxisAngle(up, Math.random() * TAU);
+        m.compose(p.set(x, frameY - sagAt(x) - 0.005, z), q, s.set(1, 0.9 + Math.random() * 0.2, 1));
+        im.setMatrixAt(k, m);
       });
-      center.multiplyScalar(1 / rows.length);
+      im.computeBoundingSphere();
+      im.castShadow = false;
+      if (role) { nearMeshes.push([im, zc, role]); im.visible = role === 'farFront'; }
+      im.renderOrder = 1;
+      group.add(im);
+    }
+  });
+
+  return {
+    group,
+    sludge,
+    /** strand layout for particles / focus: x0 + i*pitchX, moduleZ + z0 + j*pitchZ */
+    strandGrid: { x0, pitchX, nx, z0, pitchZ, nz, modulesZ: MODULES_Z, top: frameY, len: strandLen },
+    update({ sludgeAmt, focusZ }) {
+      sludge.value = sludgeAmt;
+      if (focusZ !== undefined) for (const [im, zc, role] of nearMeshes) {
+        const studied = Math.abs(zc - focusZ) < 4.5;
+        im.visible = role === 'near' ? studied : !studied;
+        im.castShadow = role === 'near' && studied;
+      }
     },
   };
 }
